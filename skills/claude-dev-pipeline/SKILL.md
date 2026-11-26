@@ -155,8 +155,9 @@ codex-cli 0.172.0, 2026-11-24 (older CLIs reject the 6.2 models).
 
 Gemini via agy. Pass the full slug, which embeds the effort (`gemini-4-neon-high`). A bare
 `gemini-4-neon` resolves to the server's default effort (high on 2026-11-26), which can change.
-Verified on agy 1.5.15, 2026-11-23. Tiers follow published benchmarks, not Google's labels: Neon
-outscores Argon, and Carbon (the top Gemini 4 model) is not on this subscription.
+Verified on agy 1.5.18, 2026-11-26. Tiers follow published benchmarks, not Google's labels: Neon
+outscores Argon. Carbon (the top Gemini 4 model) is available since 2026-11-25
+(`gemini-4-carbon-high` probed OK); it has no xhigh effort.
 
 | Model family        | Efforts in agy | Tier (Claude equivalent) | Pipeline role                             |
 | ------------------- | -------------- | ------------------------ | ----------------------------------------- |
