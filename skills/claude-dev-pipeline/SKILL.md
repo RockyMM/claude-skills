@@ -230,10 +230,15 @@ outside `target/`, since a Maven `clean` deletes them. `--effort` is Codex only 
 **Follow-ups and fix rounds: `--resume <id>`.** Pass the session id the wrapper printed (Codex
 session, agy conversation) and the follow-up as `--prompt`; use a new `--out` prefix. The session
 keeps its context, so the follow-up needs no re-brief: "continue and implement it now" after an
-early quit, or the accepted review findings for a fix round. The role's sandbox applies again on
-every resume. An implement resume skips the clean-tree check (the tree holds that session's own
-changes), and a Codex session that ran in another repo is refused. The keep-alive shelf-life rules
-apply: a resume replays the session's whole transcript.
+early quit, or the accepted review findings for a fix round. Resume also answers questions about
+a run: ask the agent why it stopped, what it skipped, or why it reached a finding, before deciding
+what to do next. A session whose context is far from used up is worth reusing for a similar task.
+The role's sandbox applies again on every resume. An implement resume skips the clean-tree check
+(the tree holds that session's own changes), and a session that ran in another repo is refused:
+Codex records the directory in its rollout, and for agy the wrapper keeps its own index in
+`~/.cache/claude-dev-pipeline/agy-conversations.tsv`, so only conversations started through the
+wrapper can be resumed. The keep-alive shelf-life rules apply: a resume replays the session's
+whole transcript.
 
 An external implementer follows the same contract as a subagent: the brief is the plan section
 plus the prime directives, it never commits, and the coordinator reviews its diff and runs the

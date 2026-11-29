@@ -17,6 +17,7 @@ CODEX_MODELS=(gpt-6.2-sol gpt-6.1-terra gpt-6.2-astra)
 AGY_MODELS=(gemini-4-neon-high gemini-4-neon-xhigh gemini-4-carbon-high)
 ALLOWED_ROOTS=()
 PROTECTED_BRANCHES=(qa main master)
+AGY_INDEX="$HOME/.cache/claude-dev-pipeline/agy-conversations.tsv"
 
 die() { printf 'delegate: %s\n' "$*" >&2; exit 2; }
 
@@ -81,6 +82,10 @@ if [[ -n "$resume" ]]; then
     session_cwd="$(head -1 "$rollout" | jq -r '.payload.cwd // empty')"
     [[ -n "$session_cwd" && "$(cd "$session_cwd" 2>/dev/null && pwd -P)" == "$toplevel" ]] \
       || die "codex session $resume ran in ${session_cwd:-an unknown dir}, not $toplevel"
+  else
+    session_cwd="$(awk -F'\t' -v id="$resume" '$1 == id { print $2 }' "$AGY_INDEX" 2>/dev/null | tail -1)"
+    [[ -n "$session_cwd" ]] || die "agy conversation $resume was not started through delegate"
+    [[ "$session_cwd" == "$toplevel" ]] || die "agy conversation $resume ran in $session_cwd, not $toplevel"
   fi
 fi
 
@@ -120,7 +125,13 @@ else
   (cd "$toplevel" && agy --model "$model" "${mode[@]}" --dangerously-skip-permissions \
      --output-format stream-json --print-timeout "$timeout" --print "$(cat "$prompt")" \
      < /dev/null > "$out.jsonl" 2> "$out.stderr.log") || status=$?
-  jq -r 'select(.event=="init") | .conversation_id // empty | "agy: conversation \(.), follow up with --resume \(.)"' "$out.jsonl" 2>/dev/null | head -1 >&2 || true
+  conversation="$(jq -r 'select(.event=="init") | .conversation_id // empty' "$out.jsonl" 2>/dev/null | head -1)"
+  if [[ -n "$conversation" ]]; then
+    # agy keeps only the latest conversation per directory, so record which repo each one ran in
+    mkdir -p "$(dirname "$AGY_INDEX")" && printf '%s\t%s\n' "$conversation" "$toplevel" >> "$AGY_INDEX"
+    printf 'agy: conversation %s, follow up with: delegate ... --resume %s --prompt <follow-up file>\n' \
+      "$conversation" "$conversation" >&2
+  fi
   jq -r 'select(.event=="result") | .result | "agy: status=\(.status) finished_reason=\(.finished_reason // "-") denied=\(.denied_actions // [] | length)"' "$out.jsonl" >&2 || true
   jq -r 'select(.event=="result") | .result.response // empty' "$out.jsonl" > "$out.md" || true
 fi
