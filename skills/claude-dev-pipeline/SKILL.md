@@ -125,6 +125,9 @@ lookups ("which of these 40 classes override X").
   resolves and messages back.
 - **Checkpoint-commit before anything long-running.** Interruptions must never orphan work
   in the working tree.
+- **Keep the Mac awake while Rade is away.** At the start of an unattended coordination session,
+  run `caffeinate -dimsu` with the Bash tool's `run_in_background`, so sleep can't stop background
+  implementers and reviewers. Stop it (TaskStop) when the session ends or Rade is back.
 - **A phase ends with a commit.** Never start phase N+1 with phase N uncommitted.
 - **Phases in different repositories may run in parallel** when the design already settles the
   contract between them (API shape, field names, enum values) or they share none. One
