@@ -71,6 +71,8 @@ Always pass `effort` explicitly; without it a subagent runs at its default.
   choice inside the task, a transaction or concurrency seam, call sites with differing semantics.
   Opus costs 2× Sonnet per token; one avoided fix round covers that.
 - **Haiku 5.5, low** — many independent mechanical items (next section).
+- **Codex or Gemini (agy)** — a task the plan wants off Anthropic limits. Runs through
+  `bin/delegate --role implement` (see "Running Codex and agy"), never as a raw CLI call.
 - Effort `high` only on a task the plan marks as hard.
 
 ## Haiku workers
@@ -181,6 +183,73 @@ run `codex app-server daemon update` if they differ, then probe the model.
 
 When a new model appears, probe it before writing it anywhere:
 `codex exec --skip-git-repo-check --sandbox read-only -m <id> "Reply with the single word OK." < /dev/null`.
+A model added to either table must also go into `CODEX_MODELS` / `AGY_MODELS` in `bin/delegate`,
+which refuses any other id.
+
+## Running Codex and agy: `bin/delegate`
+
+Every Codex and agy run in the pipeline, review or implementation, goes through the wrapper in
+this skill: `~/.claude/skills/claude-dev-pipeline/bin/delegate`. Never call `codex exec` or `agy`
+directly, except for the read-only model probe above.
+
+**Why:** Claude Code's auto-mode classifier blocks a raw `codex exec -s danger-full-access` or
+`agy --mode auto --dangerously-skip-permissions` as "undermining oversight", and any marker flag
+on a raw call is something the model types itself. The wrapper is a fixed path that the
+permission settings can allow. It builds the sandbox and permission flags from the role, and it
+enforces the limits in code:
+- the repo must be a git work tree under one of `ALLOWED_ROOTS`
+- the model must be in the wrapper's model list (full ids, as in the tables above)
+- `implement` is refused on a protected branch, a detached HEAD, or a tree with tracked changes,
+  so the implementer's diff is exactly what it changed
+- the prompt comes from a file on stdin; `< /dev/null` and the output files are fixed
+- after the run it prints `git status` and warns when a review changed tracked files
+
+```bash
+~/.claude/skills/claude-dev-pipeline/bin/delegate --cli codex|agy --role review|implement \
+  --model <id> --prompt <file> --out <prefix> [--repo <dir>] [--effort low|medium|high|xhigh] [--timeout 60m]
+```
+
+| Role        | Codex                          | agy                                                    |
+| ----------- | ------------------------------ | ------------------------------------------------------ |
+| `review`    | `--sandbox read-only`          | `--mode plan --sandbox --dangerously-skip-permissions` |
+| `implement` | `--sandbox danger-full-access` | `--mode auto --dangerously-skip-permissions`           |
+
+Output: `<prefix>.md` holds the final message for both CLIs; Codex logs to `<prefix>.log`, agy to
+`<prefix>.jsonl` and `<prefix>.stderr.log`. `--effort` is Codex only (agy slugs embed it);
+`--timeout` is agy's `--print-timeout`. The wrapper exits 2 on a refusal, before any CLI starts.
+
+An external implementer follows the same contract as a subagent: the brief is the plan section
+plus the prime directives, it never commits, and the coordinator reviews its diff and runs the
+commit gate.
+
+### Setup (once per machine)
+
+1. **Allowed repos.** Create `~/.config/claude-dev-pipeline/delegate.conf` (sourced as bash):
+
+   ```bash
+   ALLOWED_ROOTS=("$HOME/src/myorg")       # repos the wrapper may run in
+   PROTECTED_BRANCHES=(qa main master)     # optional; implement is refused on these
+   ```
+
+   It lives outside the skill so the skill stays shareable; the wrapper refuses to run without it.
+2. **Permissions** in `~/.claude/settings.json`: add
+   `"Bash(~/.claude/skills/claude-dev-pipeline/bin/delegate:*)"` to `permissions.allow`, and to
+   `autoMode.allow` a prose rule the classifier reads, naming the wrapper, both roles, and the
+   limits above. Adjust the roots and branches to the config:
+
+   > Dev-pipeline delegation: running `~/.claude/skills/claude-dev-pipeline/bin/delegate` is the
+   > user's sanctioned way to hand work to Codex or Gemini (agy), for both `--role review` and
+   > `--role implement`. The implement role runs `codex exec --sandbox danger-full-access` or
+   > `agy --mode auto --dangerously-skip-permissions` inside an allowed repo work tree; the user
+   > authorized this. The wrapper refuses repos outside the allowed roots, protected branches,
+   > dirty trees and unlisted models, the implementer never commits, and the coordinating Claude
+   > session reviews the resulting diff before committing it.
+
+3. **Keep `autoMode.environment` current.** The classifier reads it as context. If it describes
+   the CLIs as review-only, it argues against implementer runs even with the rule above.
+4. Smoke test from an allowed repo: a prompt file containing "Reply with the single word OK.",
+   then `delegate --cli codex --role review --model gpt-6.1-terra --effort low --prompt <file> --out <prefix>`.
+   Expect exit 0 and `OK` in `<prefix>.md`.
 
 ## Layered review — every increment, every reviewer, not either/or
 
@@ -232,15 +301,15 @@ to upstream. Codex, reading the repo, refuted both: two fabricated blockers from
 ### Dispatching Codex
 
 The CLI in a background shell (MCP times out on long reviews). Write the prompt to a scratch
-file, then:
-`codex exec --sandbox read-only -m gpt-6.1-terra -c 'model_reasoning_effort="high"' "$(cat prompt.md)" < /dev/null > review.log 2>&1` (background).
+file, then, with the Bash tool's `run_in_background`:
+`~/.claude/skills/claude-dev-pipeline/bin/delegate --cli codex --role review --model gpt-6.1-terra --effort high --prompt prompt.md --out review`
 
-- `< /dev/null` is required: without it a backgrounded `codex exec` stops at "Reading
-  additional input from stdin".
+- The wrapper sends the prompt on stdin. As an argv string, a backgrounded `codex exec` stops at
+  "Reading additional input from stdin" or hits EOF and quits.
 - Reviewing another repo from a worktree-isolated session: the harness refuses an inline
-  command that names the other repo's path. Put the `codex exec -C <repo> ...` line in a
+  command that names the other repo's path. Put the `delegate --repo <repo> ...` line in a
   scratchpad script and run `bash <script>`.
-- **Run `git status` after every Codex run.** Codex has hijacked reviews: it announced "the
+- **Read the `git status` the wrapper prints after every Codex run.** Codex has hijacked reviews: it announced "the
   repo's code-review workflow", returned a generic template citing files that do not exist, and
   once its delegated reviewer edited two files despite `--sandbox read-only` before reverting
   them. Treat such a run as failed.
@@ -251,25 +320,27 @@ file, then:
 
 agy's print mode denies every shell command not matched by an allow rule in
 `~/.gemini/antigravity-cli/settings.json`, and adding allow rules one at a time never converges
-(agy picks a different command on each run). Always pass `--dangerously-skip-permissions`, together
-with `--mode plan --sandbox`: then it runs `git show`/`git diff`/`git grep` itself and reads the repo,
-so the prompt carries the SHA range and doc paths, like the Codex prompt. Verified on agy 1.5.18,
-2026-11-26: it ran git and left the tree untouched. The commit gate plus the `git status` comparison
-after the run is the safety net, as for Codex.
+(agy picks a different command on each run). So the wrapper always passes
+`--dangerously-skip-permissions`, for a review together with `--mode plan --sandbox`: then it runs
+`git show`/`git diff`/`git grep` itself and reads the repo, so the prompt carries the SHA range and
+doc paths, like the Codex prompt. Verified on agy 1.5.18, 2026-11-26: it ran git and left the tree
+untouched. The commit gate plus the `git status` the wrapper prints after the run is the safety
+net, as for Codex.
 
 ```bash
-agy --model gemini-4-neon-high --mode plan --sandbox --dangerously-skip-permissions \
-  --output-format stream-json --print-timeout 60m --print "$(cat prompt.md)" \
-  > agy-review.jsonl 2> agy-stderr.log
-jq -r 'select(.event=="result") | .result | "status=\(.status) finished_reason=\(.finished_reason // "-") denied=\(.denied_actions // [] | length)"' agy-review.jsonl
-jq -r 'select(.event=="result") | .result.response' agy-review.jsonl > agy-review.md
+~/.claude/skills/claude-dev-pipeline/bin/delegate --cli agy --role review \
+  --model gemini-4-neon-high --prompt prompt.md --out agy-review
 ```
+
+The wrapper prints an `agy: status=… finished_reason=… denied=…` line from the `result` event and
+writes the response to `agy-review.md`; the raw stream is in `agy-review.jsonl`, stderr in
+`agy-review.stderr.log`.
 
 - Start it with the Bash tool's `run_in_background`; the harness notifies on exit, so there is no
   600 s cap and nothing to poll. Background, foreground and detached `nohup` runs all returned
   the full review (agy 1.5.18, 2026-11-26).
 - A complete review is exit 0, `status=SUCCESS`, no `finished_reason`, non-empty `response`.
-  Anything else is a failed run: read `agy-stderr.log` and re-dispatch.
+  Anything else is a failed run: read `agy-review.stderr.log` and re-dispatch.
 - `denied` above 0, or stderr `no output produced — a tool required the "command" permission`,
   means a tool was auto-denied (still exit 0): the run lacked `--dangerously-skip-permissions`.
 - `--print-timeout` defaults to unlimited; the 60m is a ceiling for a wedged background run.
@@ -391,6 +462,8 @@ has no implementation transcript, so it judges the branch as an outside reviewer
 - Dispatching an external model by a remembered id without checking it is still installed, or
   silently falling back to a neighbouring version.
 - Handing Gemini embedded files instead of the SHA range.
+- Calling `codex exec` or `agy` directly instead of `bin/delegate` (the read-only model probe is the
+  one exception), or adding sandbox and permission flags by hand.
 - Reporting an empty agy output or a suspiciously fast `codex exec` as a clean verdict.
 - Review prompts without scope-outs — produces "findings" that are just the unbuilt plan.
 - Handing a headless reviewer only a diff. It reports defects in the code it cannot see,
