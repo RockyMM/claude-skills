@@ -3,9 +3,12 @@
 # never pass sandbox or permission flags themselves, and refuses repos outside the configured roots.
 #
 # delegate --cli codex|agy --role review|implement --model <id> --prompt <file> --out <prefix>
-#          [--repo <dir>] [--effort <level>] [--timeout <duration>]
+#          [--repo <dir>] [--effort <level>] [--timeout <duration>] [--resume <session id>]
 #
-# Outputs: <prefix>.md (final message), <prefix>.log (codex) or <prefix>.jsonl + <prefix>.stderr.log (agy).
+# --resume sends <file> as a follow-up to an earlier session of the same repo (codex session id, agy
+# conversation id); an implement resume skips the clean-tree check, since the changes are that session's.
+# Outputs: <prefix>.md (final message); codex: <prefix>.jsonl (events) + <prefix>.log (stderr), session rollout kept
+# in ~/.codex/sessions; agy: <prefix>.jsonl + <prefix>.stderr.log.
 # Config: ~/.config/claude-dev-pipeline/delegate.conf (bash), sets ALLOWED_ROOTS and optionally PROTECTED_BRANCHES.
 set -euo pipefail
 
@@ -23,7 +26,7 @@ source "$CONFIG"
 ((${#ALLOWED_ROOTS[@]})) || die "ALLOWED_ROOTS is empty in $CONFIG"
 in_list() { local x="$1"; shift; for y in "$@"; do [[ "$x" == "$y" ]] && return 0; done; return 1; }
 
-cli= role= model= prompt= out= repo="$PWD" effort= timeout=60m
+cli= role= model= prompt= out= repo="$PWD" effort= timeout=60m resume=
 while (($#)); do
   case "$1" in
     --cli) cli="$2"; shift 2 ;;
@@ -34,7 +37,8 @@ while (($#)); do
     --repo) repo="$2"; shift 2 ;;
     --effort) effort="$2"; shift 2 ;;
     --timeout) timeout="$2"; shift 2 ;;
-    -h|--help) sed -n '2,8p' "$0"; exit 0 ;;
+    --resume) resume="$2"; shift 2 ;;
+    -h|--help) sed -n '2,12p' "$0"; exit 0 ;;
     *) die "unknown argument: $1" ;;
   esac
 done
@@ -65,29 +69,58 @@ if [[ "$role" == implement ]]; then
   branch="$(git -C "$toplevel" branch --show-current)"
   [[ -n "$branch" ]] || die "implement needs a branch, HEAD is detached"
   in_list "$branch" "${PROTECTED_BRANCHES[@]}" && die "implement refused on protected branch $branch"
-  [[ -z "$(git -C "$toplevel" status --porcelain --untracked-files=no)" ]] \
+  [[ -n "$resume" || -z "$(git -C "$toplevel" status --porcelain --untracked-files=no)" ]] \
     || die "implement needs a clean tree (tracked files); commit or stash first"
+fi
+
+if [[ -n "$resume" ]]; then
+  [[ "$resume" =~ ^[0-9A-Za-z-]{8,64}$ ]] || die "--resume takes a session id: $resume"
+  if [[ "$cli" == codex ]]; then
+    rollout="$(find "${CODEX_HOME:-$HOME/.codex}/sessions" -name "*$resume.jsonl" 2>/dev/null | head -1)"
+    [[ -n "$rollout" ]] || die "no codex session $resume (was it run with --ephemeral?)"
+    session_cwd="$(head -1 "$rollout" | jq -r '.payload.cwd // empty')"
+    [[ -n "$session_cwd" && "$(cd "$session_cwd" 2>/dev/null && pwd -P)" == "$toplevel" ]] \
+      || die "codex session $resume ran in ${session_cwd:-an unknown dir}, not $toplevel"
+  fi
 fi
 
 printf 'delegate: %s %s %s in %s (HEAD %s)\n' "$cli" "$role" "$model" "$toplevel" \
   "$(git -C "$toplevel" rev-parse --short HEAD)" >&2
 
+before="$(git -C "$toplevel" status --porcelain)"
 status=0
 if [[ "$cli" == codex ]]; then
   sandbox=read-only
   [[ "$role" == implement ]] && sandbox=danger-full-access
-  args=(exec -C "$toplevel" --sandbox "$sandbox" -m "$model" --ephemeral -o "$out.md")
-  [[ -n "$effort" ]] && args+=(-c "model_reasoning_effort=\"$effort\"")
-  codex "${args[@]}" - < "$prompt" > "$out.log" 2>&1 || status=$?
+  opts=(-m "$model" --json -o "$out.md")
+  [[ -n "$effort" ]] && opts+=(-c "model_reasoning_effort=\"$effort\"")
+  if [[ -n "$resume" ]]; then
+    # resume has no --sandbox or -C: set the sandbox through config and run from the repo
+    args=(exec resume "${opts[@]}" -c "sandbox_mode=\"$sandbox\"" "$resume" -)
+  else
+    args=(exec -C "$toplevel" --sandbox "$sandbox" "${opts[@]}" -)
+  fi
+  (cd "$toplevel" && codex "${args[@]}" < "$prompt" > "$out.jsonl" 2> "$out.log") || status=$?
+  thread="$(jq -r 'select(.type=="thread.started") | .thread_id' "$out.jsonl" 2>/dev/null | head -1)"
+  if [[ -n "$thread" ]]; then
+    rollout="$(find "${CODEX_HOME:-$HOME/.codex}/sessions" -name "*$thread.jsonl" 2>/dev/null | head -1)"
+    printf 'codex: session %s, rollout %s\n' "$thread" "${rollout:-not found}" >&2
+    printf 'codex: follow up with: delegate ... --resume %s --prompt <follow-up file>\n' "$thread" >&2
+  fi
+  jq -r 'select(.type=="turn.completed" or .type=="turn.failed" or .type=="error")
+         | if .type=="turn.completed" then "codex: turn completed, usage \(.usage | tojson)"
+           else "codex: \(.type) \(.error // . | tojson)" end' "$out.jsonl" >&2 2>/dev/null || true
 else
   if [[ "$role" == implement ]]; then
     mode=(--mode auto)
   else
     mode=(--mode plan --sandbox)
   fi
+  [[ -n "$resume" ]] && mode+=(--conversation "$resume")
   (cd "$toplevel" && agy --model "$model" "${mode[@]}" --dangerously-skip-permissions \
      --output-format stream-json --print-timeout "$timeout" --print "$(cat "$prompt")" \
      < /dev/null > "$out.jsonl" 2> "$out.stderr.log") || status=$?
+  jq -r 'select(.event=="init") | .conversation_id // empty | "agy: conversation \(.), follow up with --resume \(.)"' "$out.jsonl" 2>/dev/null | head -1 >&2 || true
   jq -r 'select(.event=="result") | .result | "agy: status=\(.status) finished_reason=\(.finished_reason // "-") denied=\(.denied_actions // [] | length)"' "$out.jsonl" >&2 || true
   jq -r 'select(.event=="result") | .result.response // empty' "$out.jsonl" > "$out.md" || true
 fi
@@ -98,5 +131,8 @@ changes="$(git -C "$toplevel" status --short --untracked-files=no)"
 if [[ -n "$changes" ]]; then
   [[ "$role" == review ]] && printf 'delegate: WARNING, a review changed tracked files:\n' >&2
   printf '%s\n' "$changes" >&2
+fi
+if [[ "$role" == implement && "$(git -C "$toplevel" status --porcelain)" == "$before" ]]; then
+  printf 'delegate: WARNING, the implement run changed nothing; read the final message (STOP or early quit)\n' >&2
 fi
 exit "$status"

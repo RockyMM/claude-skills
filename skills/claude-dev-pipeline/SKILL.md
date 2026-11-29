@@ -166,6 +166,7 @@ outscores Argon. Carbon (the top Gemini 4 model) is available since 2026-11-25
 
 | Model family        | Efforts in agy | Tier (Claude equivalent) | Pipeline role                             |
 | ------------------- | -------------- | ------------------------ | ----------------------------------------- |
+| `gemini-4-carbon`   | low–high       | Fable                    | `-high` at the final gate next to neon-xhigh, still on trial: BEP-2177 (2026-11-26, instead of neon), BEP-2184 (2026-11-27, missed the blocker neon found) |
 | `gemini-4-neon`     | low–xhigh      | Opus                     | `-high` per increment, `-xhigh` final gate |
 | `gemini-4-argon`    | low–high       | Opus (older, lower)      | none assigned                             |
 | `gemini-4-hydrogen` | low–xhigh      | Haiku                    | none assigned                             |
@@ -209,7 +210,8 @@ enforces the limits in code:
 
 ```bash
 ~/.claude/skills/claude-dev-pipeline/bin/delegate --cli codex|agy --role review|implement \
-  --model <id> --prompt <file> --out <prefix> [--repo <dir>] [--effort low|medium|high|xhigh] [--timeout 60m]
+  --model <id> --prompt <file> --out <prefix> [--repo <dir>] [--effort low|medium|high|xhigh] [--timeout 60m] \
+  [--resume <session id>]
 ```
 
 | Role        | Codex                          | agy                                                    |
@@ -217,9 +219,21 @@ enforces the limits in code:
 | `review`    | `--sandbox read-only`          | `--mode plan --sandbox --dangerously-skip-permissions` |
 | `implement` | `--sandbox danger-full-access` | `--mode auto --dangerously-skip-permissions`           |
 
-Output: `<prefix>.md` holds the final message for both CLIs; Codex logs to `<prefix>.log`, agy to
-`<prefix>.jsonl` and `<prefix>.stderr.log`. `--effort` is Codex only (agy slugs embed it);
+Output: `<prefix>.md` holds the final message for both CLIs. Codex writes its event stream to
+`<prefix>.jsonl` and stderr to `<prefix>.log`; the run is not `--ephemeral`, so the full session
+rollout stays in `~/.codex/sessions` and the wrapper prints its session id and path. agy writes
+`<prefix>.jsonl` and `<prefix>.stderr.log`. An implement run that leaves `git status` unchanged gets
+a warning: it either STOPPED or quit early, and the final message says which. Keep delegate outputs
+outside `target/`, since a Maven `clean` deletes them. `--effort` is Codex only (agy slugs embed it);
 `--timeout` is agy's `--print-timeout`. The wrapper exits 2 on a refusal, before any CLI starts.
+
+**Follow-ups and fix rounds: `--resume <id>`.** Pass the session id the wrapper printed (Codex
+session, agy conversation) and the follow-up as `--prompt`; use a new `--out` prefix. The session
+keeps its context, so the follow-up needs no re-brief: "continue and implement it now" after an
+early quit, or the accepted review findings for a fix round. The role's sandbox applies again on
+every resume. An implement resume skips the clean-tree check (the tree holds that session's own
+changes), and a Codex session that ran in another repo is refused. The keep-alive shelf-life rules
+apply: a resume replays the session's whole transcript.
 
 An external implementer follows the same contract as a subagent: the brief is the plan section
 plus the prime directives, it never commits, and the coordinator reviews its diff and runs the
