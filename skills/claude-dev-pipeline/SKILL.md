@@ -169,7 +169,7 @@ outscores Argon. Carbon (the top Gemini 4 model) is available since 2026-11-25
 | `gemini-4-carbon`   | low–high       | Fable                    | `-high` at the final gate next to neon-xhigh, still on trial: BEP-2177 (2026-11-26, instead of neon), BEP-2184 (2026-11-27, missed the blocker neon found) |
 | `gemini-4-neon`     | low–xhigh      | Opus                     | `-high` per increment, `-xhigh` final gate |
 | `gemini-4-argon`    | low–high       | Opus (older, lower)      | none assigned                             |
-| `gemini-4-hydrogen` | low–xhigh      | Haiku                    | none assigned                             |
+| `gemini-helium-high` | high           | Haiku                    | optional for bounded tasks                |
 | `gemini-3.8-flash`  | low–high       | Haiku                    | superseded by `gemini-4-neon`             |
 
 Before the first dispatch of a session, list what is installed. If a model is gone, report it
