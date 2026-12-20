@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Dev-pipeline entry point for Codex and agy runs. Builds the CLI command from a role, so callers
+# Dev-pipeline entry point for Codex, agy and Claude reviews. Builds the CLI command from a role, so callers
 # never pass sandbox or permission flags themselves, and refuses repos outside the configured roots.
 #
-# delegate --cli codex|agy --role review|implement --model <id> --prompt <file> --out <prefix>
+# delegate --cli codex|agy|claude --role review|implement --model <id> --prompt <file> --out <prefix>
 #          [--repo <dir>] [--effort <level>] [--timeout <duration>] [--resume <session id>]
 #
 # --resume sends <file> as a follow-up to an earlier session of the same repo (codex session id, agy
@@ -27,6 +27,7 @@ source "$CONFIG"
 ((${#ALLOWED_ROOTS[@]})) || die "ALLOWED_ROOTS is empty in $CONFIG"
 in_list() { local x="$1"; shift; for y in "$@"; do [[ "$x" == "$y" ]] && return 0; done; return 1; }
 
+original_args=("$@")
 cli= role= model= prompt= out= repo="$PWD" effort= timeout=60m resume=
 while (($#)); do
   case "$1" in
@@ -51,7 +52,12 @@ case "$cli" in
   codex) in_list "$model" "${CODEX_MODELS[@]}" || die "codex model not allowed: $model (allowed: ${CODEX_MODELS[*]})" ;;
   agy)   in_list "$model" "${AGY_MODELS[@]}"   || die "agy model not allowed: $model (allowed: ${AGY_MODELS[*]})"
          [[ -z "$effort" ]] || die "--effort is part of the agy model slug" ;;
-  *) die "--cli must be codex or agy" ;;
+  claude)
+    [[ "$role" == review ]] || die "Claude supports review only"
+    runner="${CODEX_HOME:-$HOME/.codex}/skills/codex-dev-pipeline/bin/delegate"
+    [[ -x "$runner" ]] || die "install codex-dev-pipeline for Claude reviews"
+    exec "$runner" "${original_args[@]}" ;;
+  *) die "--cli must be codex, agy or claude" ;;
 esac
 [[ -z "$effort" ]] || in_list "$effort" low medium high xhigh || die "--effort must be low, medium, high or xhigh"
 [[ -s "$prompt" ]] || die "prompt file missing or empty: $prompt"
