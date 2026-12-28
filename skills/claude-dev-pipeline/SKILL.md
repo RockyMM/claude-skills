@@ -72,7 +72,7 @@ Always pass `effort` explicitly; without it a subagent runs at its default.
   Opus costs 2× Sonnet per token; one avoided fix round covers that.
 - **Haiku 5.5, low** — many independent mechanical items (next section).
 - **Codex or Gemini (agy)** — a task the plan wants off Anthropic limits. Runs through
-  `bin/delegate --role implement` (see "Running Codex and agy"), never as a raw CLI call.
+  `bin/delegate --role implement` (see "Running Codex, agy and the claude CLI"), never as a raw CLI call.
 - Effort `high` only on a task the plan marks as hard.
 
 ## Haiku workers
@@ -145,11 +145,13 @@ Short names fail. `-m sol` returns `400 The 'sol' model is not supported when us
 ChatGPT account`, and that mistake has recurred across sessions. Copy the id from this table;
 never shorten it and never add or drop a version prefix. Verified on codex-cli 0.156.1, 2026-09-23; `gpt-6.1-sol` probed on codex-cli 0.159.0, 2026-10-05;
 `gpt-6.1-terra` probed on codex-cli 0.162.1, 2026-10-30; `gpt-6.2-sol` and `gpt-6.2-astra` probed on
-codex-cli 0.172.0, 2026-11-24 (older CLIs reject the 6.2 models).
+codex-cli 0.172.0, 2026-11-24 (older CLIs reject the 6.2 models); `gpt-6.3-astra` probed on codex-cli 0.174.0,
+2026-12-15.
 
 | Id              | Tier (Claude equivalent) | Pipeline role                          |
 | --------------- | ------------------------ | -------------------------------------- |
-| `gpt-6.2-astra` | Fable                    | UI/UX second opinion, on request only  |
+| `gpt-6.3-astra` | Fable                    | UI/UX second opinion, on request only  |
+| `gpt-6.2-astra` | Fable                    | superseded by `gpt-6.3-astra`          |
 | `gpt-6-astra`   | Fable                    | superseded by `gpt-6.2-astra`          |
 | `gpt-6.2-sol`   | Opus                     | final-gate whole-branch review         |
 | `gpt-6.1-sol`   | Opus                     | superseded by `gpt-6.2-sol`            |
@@ -190,9 +192,9 @@ When a new model appears, probe it before writing it anywhere:
 A model added to either table must also go into `CODEX_MODELS` / `AGY_MODELS` in `bin/delegate`,
 which refuses any other id.
 
-## Running Codex and agy: `bin/delegate`
+## Running Codex, agy and the claude CLI: `bin/delegate`
 
-Every Codex and agy run in the pipeline, review or implementation, goes through the wrapper in
+Every Codex, agy and claude CLI run in the pipeline, review or implementation, goes through the wrapper in
 this skill: `~/.claude/skills/claude-dev-pipeline/bin/delegate`. Never call `codex exec` or `agy`
 directly, except for the read-only model probe above.
 
@@ -209,7 +211,7 @@ enforces the limits in code:
 - after the run it prints `git status` and warns when a review changed tracked files
 
 ```bash
-~/.claude/skills/claude-dev-pipeline/bin/delegate --cli codex|agy --role review|implement \
+~/.claude/skills/claude-dev-pipeline/bin/delegate --cli codex|agy|claude --role review|implement \
   --model <id> --prompt <file> --out <prefix> [--repo <dir>] [--effort low|medium|high|xhigh] [--timeout 60m] \
   [--resume <session id>]
 ```
@@ -218,6 +220,11 @@ enforces the limits in code:
 | ----------- | ------------------------------ | ------------------------------------------------------ |
 | `review`    | `--sandbox read-only`          | `--mode plan --sandbox --dangerously-skip-permissions` |
 | `implement` | `--sandbox danger-full-access` | `--mode auto --dangerously-skip-permissions`           |
+
+`--cli claude` is review only, for a Fable consultation on the account the claude CLI is signed in to
+(check with `claude auth status`). The wrapper removes the session's `CLAUDE*`
+and `ANTHROPIC*` variables, allows only Read, Glob and Grep inside the repo, and loads no user or project rules,
+so the brief must carry the prime directives. The rule in "Fable advisor" still applies: Rade confirms first.
 
 Output: `<prefix>.md` holds the final message for both CLIs. Codex writes its event stream to
 `<prefix>.jsonl` and stderr to `<prefix>.log`; the run is not `--ephemeral`, so the full session

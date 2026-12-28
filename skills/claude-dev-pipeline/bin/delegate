@@ -8,13 +8,15 @@
 # --resume sends <file> as a follow-up to an earlier session of the same repo (codex session id, agy
 # conversation id); an implement resume skips the clean-tree check, since the changes are that session's.
 # Outputs: <prefix>.md (final message); codex: <prefix>.jsonl (events) + <prefix>.log (stderr), session rollout kept
-# in ~/.codex/sessions; agy: <prefix>.jsonl + <prefix>.stderr.log.
+# in ~/.codex/sessions; agy and claude: <prefix>.jsonl + <prefix>.stderr.log.
+# claude is review only and uses the claude CLI's stored login.
 # Config: ~/.config/claude-dev-pipeline/delegate.conf (bash), sets ALLOWED_ROOTS and optionally PROTECTED_BRANCHES.
 set -euo pipefail
 
 CONFIG="$HOME/.config/claude-dev-pipeline/delegate.conf"
 CODEX_MODELS=(gpt-6.2-sol gpt-6.1-terra gpt-6.2-astra gpt-6.3-astra)
 AGY_MODELS=(gemini-4-neon-high gemini-4-neon-xhigh gemini-4-carbon-high gemini-helium-high)
+CLAUDE_MODELS=(claude-fable-5-2)
 ALLOWED_ROOTS=()
 PROTECTED_BRANCHES=(qa main master)
 AGY_INDEX="$HOME/.cache/claude-dev-pipeline/agy-conversations.tsv"
@@ -27,7 +29,6 @@ source "$CONFIG"
 ((${#ALLOWED_ROOTS[@]})) || die "ALLOWED_ROOTS is empty in $CONFIG"
 in_list() { local x="$1"; shift; for y in "$@"; do [[ "$x" == "$y" ]] && return 0; done; return 1; }
 
-original_args=("$@")
 cli= role= model= prompt= out= repo="$PWD" effort= timeout=60m resume=
 while (($#)); do
   case "$1" in
@@ -40,7 +41,7 @@ while (($#)); do
     --effort) effort="$2"; shift 2 ;;
     --timeout) timeout="$2"; shift 2 ;;
     --resume) resume="$2"; shift 2 ;;
-    -h|--help) sed -n '2,12p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,13p' "$0"; exit 0 ;;
     *) die "unknown argument: $1" ;;
   esac
 done
@@ -53,10 +54,8 @@ case "$cli" in
   agy)   in_list "$model" "${AGY_MODELS[@]}"   || die "agy model not allowed: $model (allowed: ${AGY_MODELS[*]})"
          [[ -z "$effort" ]] || die "--effort is part of the agy model slug" ;;
   claude)
-    [[ "$role" == review ]] || die "Claude supports review only"
-    runner="${CODEX_HOME:-$HOME/.codex}/skills/codex-dev-pipeline/bin/delegate"
-    [[ -x "$runner" ]] || die "install codex-dev-pipeline for Claude reviews"
-    exec "$runner" "${original_args[@]}" ;;
+    in_list "$model" "${CLAUDE_MODELS[@]}" || die "claude model not allowed: $model (allowed: ${CLAUDE_MODELS[*]})"
+    [[ "$role" == review ]] || die "claude runs are review only" ;;
   *) die "--cli must be codex, agy or claude" ;;
 esac
 [[ -z "$effort" ]] || in_list "$effort" low medium high xhigh || die "--effort must be low, medium, high or xhigh"
@@ -88,6 +87,8 @@ if [[ -n "$resume" ]]; then
     session_cwd="$(head -1 "$rollout" | jq -r '.payload.cwd // empty')"
     [[ -n "$session_cwd" && "$(cd "$session_cwd" 2>/dev/null && pwd -P)" == "$toplevel" ]] \
       || die "codex session $resume ran in ${session_cwd:-an unknown dir}, not $toplevel"
+  elif [[ "$cli" == claude ]]; then
+    : # claude finds a session only from the directory it ran in
   else
     session_cwd="$(awk -F'\t' -v id="$resume" '$1 == id { print $2 }' "$AGY_INDEX" 2>/dev/null | tail -1)"
     [[ -n "$session_cwd" ]] || die "agy conversation $resume was not started through delegate"
@@ -121,6 +122,21 @@ if [[ "$cli" == codex ]]; then
   jq -r 'select(.type=="turn.completed" or .type=="turn.failed" or .type=="error")
          | if .type=="turn.completed" then "codex: turn completed, usage \(.usage | tojson)"
            else "codex: \(.type) \(.error // . | tojson)" end' "$out.jsonl" >&2 2>/dev/null || true
+elif [[ "$cli" == claude ]]; then
+  # a run started from Claude Code inherits that session's settings through these variables
+  clean=(env)
+  for v in $(compgen -e); do
+    case "$v" in CLAUDE*|ANTHROPIC*) clean+=(-u "$v") ;; esac
+  done
+  args=(-p --model "$model" --restricted --safe-mode --strict-mcp-config --tools "Read,Glob,Grep"
+        --permission-prompts none --output-format stream-json --verbose)
+  [[ -n "$effort" ]] && args+=(--effort "$effort")
+  [[ -n "$resume" ]] && args+=(--resume "$resume")
+  (cd "$toplevel" && "${clean[@]}" claude "${args[@]}" < "$prompt" > "$out.jsonl" 2> "$out.stderr.log") || status=$?
+  jq -r 'select(.type=="result")
+         | "claude: session \(.session_id), \(.subtype), turns=\(.num_turns), cost_usd=\(.total_cost_usd), models=\(.modelUsage // {} | keys | join(","))"' \
+    "$out.jsonl" >&2 || true
+  jq -r 'select(.type=="result") | .result // empty' "$out.jsonl" > "$out.md" || true
 else
   if [[ "$role" == implement ]]; then
     mode=(--mode auto)
