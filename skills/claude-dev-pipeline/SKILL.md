@@ -1,6 +1,6 @@
 ---
 name: claude-dev-pipeline
-description: Use when starting a multi-phase feature or refactor that will be implemented via subagents (user says "use the pipeline", "normal plan", "resume the plan", "run the final gate", or kicks off work against a design + implementation-plan doc pair). Three sessions - an Opus xhigh planning session writes resumable design/plan docs; an Opus medium coordination session dispatches Sonnet/Opus implementers and Haiku workers, gives each increment layered review (coordinator + Codex gpt-6.1-terra high + Gemini gemini-4-neon-high via agy), commits each phase before its review and amends the accepted fixes into it; a fresh Opus xhigh session runs the final whole-branch seam review with Codex gpt-6.2-sol and Gemini gemini-4-neon-xhigh before user QA. Fable only as an architecture/security advisor after Rade confirms. Encodes token-economy rules and the prime directives.
+description: Use when starting a multi-phase feature or refactor that will be implemented via subagents (user says "use the pipeline", "normal plan", "resume the plan", "run the final gate", or kicks off work against a design + implementation-plan doc pair). Three sessions - an Opus xhigh planning session writes resumable design/plan docs; an Opus medium coordination session dispatches Codex (or Sonnet/Opus) implementers and Haiku workers, gives each increment layered review (coordinator + Codex gpt-6.3-astra medium + Gemini gemini-4-neon-high via agy), commits each phase before its review and amends the accepted fixes into it; a fresh Opus xhigh session runs the final whole-branch seam review with Codex gpt-6.3-astra and Gemini gemini-4-neon-xhigh before user QA. Fable only as an architecture/security advisor after Rade confirms. Encodes token-economy rules and the prime directives.
 ---
 
 # Claude Dev Pipeline
@@ -28,7 +28,7 @@ next one.
 | --- | --- | --- |
 | 1. Plan | `claude --model opus --effort xhigh` — "plan <ticket>" | research, interview, design.md + implementation-plan.md |
 | 2. Coordinate | `claude --model opus --effort medium` — "resume the plan" | dispatch, per-increment review, phase commits, status notes |
-| 3. Final gate | `claude --model opus --effort xhigh` — "run the final gate" | whole-branch seam review, Codex sol + Gemini, full verify |
+| 3. Final gate | `claude --model opus --effort xhigh` — "run the final gate" | whole-branch seam review, Codex astra + Gemini, full verify |
 
 A usage-limit kill, a laptop swap or a sleep mid-stage is normal: start a new session of the same
 stage. The docs and the per-phase commits are what make that cheap.
@@ -74,6 +74,24 @@ Always pass `effort` explicitly; without it a subagent runs at its default.
 - **Codex or Gemini (agy)** — a task the plan wants off Anthropic limits. Runs through
   `bin/delegate --role implement` (see "Running Codex, agy and the claude CLI"), never as a raw CLI call.
 - Effort `high` only on a task the plan marks as hard.
+
+### Experiment since 2026-12-28: Codex implements
+
+While Rade's Codex usage is generous, Codex takes the implementation work. The Claude rows above are the fallback:
+use them when Codex usage runs out or a phase fails twice. Rade ends the experiment.
+
+| Role | Run |
+| --- | --- |
+| Implementer, default and judgment-heavy tasks | `--cli codex --role implement --model gpt-6.3-astra --effort low` |
+| Implementer, easy tasks | `--cli codex --role implement --model gpt-6.1-terra --effort high` |
+| In-phase review | `gpt-6.3-astra`, medium effort, plus Gemini `gemini-4-neon-high` |
+| Final gate | `gpt-6.3-astra`, high effort, plus Gemini `gemini-4-neon-xhigh` |
+
+- Astra low as implementer and astra medium as in-phase reviewer were used on BEP-2219 (December 2026). Terra has only
+  been used for reviews so far: note in the status notes how it does as an implementer.
+- Astra must not be the only external reviewer of its own code. Never skip the Gemini review of a phase that astra
+  wrote, or let `gemini-4-neon-high` write every second phase, as BEP-2219 did.
+- Record the model and effort of every run in the status notes. The Codex session logs stay on the machine that ran them.
 
 ## Haiku workers
 
@@ -146,19 +164,19 @@ ChatGPT account`, and that mistake has recurred across sessions. Copy the id fro
 never shorten it and never add or drop a version prefix. Verified on codex-cli 0.156.1, 2026-09-23; `gpt-6.1-sol` probed on codex-cli 0.159.0, 2026-10-05;
 `gpt-6.1-terra` probed on codex-cli 0.162.1, 2026-10-30; `gpt-6.2-sol` and `gpt-6.2-astra` probed on
 codex-cli 0.172.0, 2026-11-24 (older CLIs reject the 6.2 models); `gpt-6.3-astra` probed on codex-cli 0.174.0,
-2026-12-15.
+2026-12-15 and 2026-12-28. Rade retired the 6.2 models and sol on 2026-12-28; `bin/delegate` refuses them.
 
-| Id              | Tier (Claude equivalent) | Pipeline role                          |
-| --------------- | ------------------------ | -------------------------------------- |
-| `gpt-6.3-astra` | Fable                    | UI/UX second opinion, on request only  |
-| `gpt-6.2-astra` | Fable                    | superseded by `gpt-6.3-astra`          |
-| `gpt-6-astra`   | Fable                    | superseded by `gpt-6.2-astra`          |
-| `gpt-6.2-sol`   | Opus                     | final-gate whole-branch review         |
-| `gpt-6.1-sol`   | Opus                     | superseded by `gpt-6.2-sol`            |
-| `gpt-6-sol`     | Opus                     | superseded by `gpt-6.2-sol`            |
-| `gpt-6.1-terra` | Sonnet                   | per-increment review, high effort      |
-| `gpt-5.6-terra` | Sonnet                   | superseded by `gpt-6.1-terra`          |
-| `gpt-6-luna`    | Haiku                    | none assigned                          |
+| Id              | Tier (Claude equivalent) | Pipeline role                                                                            |
+| --------------- | ------------------------ | ---------------------------------------------------------------------------------------- |
+| `gpt-6.3-astra` | Fable                    | implementer (low), in-phase review (medium), final gate (high); UI/UX opinion on request |
+| `gpt-6.2-astra` | Fable                    | retired, superseded by `gpt-6.3-astra`                                                   |
+| `gpt-6-astra`   | Fable                    | superseded by `gpt-6.3-astra`                                                            |
+| `gpt-6.2-sol`   | Opus                     | retired; the gate runs on `gpt-6.3-astra`                                                |
+| `gpt-6.1-sol`   | Opus                     | retired                                                                                  |
+| `gpt-6-sol`     | Opus                     | retired                                                                                  |
+| `gpt-6.1-terra` | Sonnet                   | implementer for easy tasks (high)                                                        |
+| `gpt-5.6-terra` | Sonnet                   | superseded by `gpt-6.1-terra`                                                            |
+| `gpt-6-luna`    | Haiku                    | none assigned                                                                            |
 
 Gemini via agy. Pass the full slug, which embeds the effort (`gemini-4-neon-high`). A bare
 `gemini-4-neon` resolves to the server's default effort (high on 2026-11-26), which can change.
@@ -285,7 +303,7 @@ commit gate.
 1. **Coordinator in-session** (not delegable — it holds the session context): diff
    param-by-param against plan + design; repo conventions (`.claude/rules/`), test naming
    (`*IT`/`*Test`), spec-first rule, prime directives.
-2. **Codex, model `gpt-6.1-terra`, high effort** — external breadth, costs nothing against
+2. **Codex, model `gpt-6.3-astra`, medium effort** — external breadth, costs nothing against
    Anthropic limits. See "Dispatching Codex" below.
 3. **Gemini via agy** — an independent second opinion that catches a different class of thing
    than Codex. Default on; skip it only when the whole piece of work is 1–2 mechanically simple
@@ -331,7 +349,7 @@ to upstream. Codex, reading the repo, refuted both: two fabricated blockers from
 
 The CLI in a background shell (MCP times out on long reviews). Write the prompt to a scratch
 file, then, with the Bash tool's `run_in_background`:
-`~/.claude/skills/claude-dev-pipeline/bin/delegate --cli codex --role review --model gpt-6.1-terra --effort high --prompt prompt.md --out review`
+`~/.claude/skills/claude-dev-pipeline/bin/delegate --cli codex --role review --model gpt-6.3-astra --effort medium --prompt prompt.md --out review`
 
 - The wrapper sends the prompt on stdin. As an argv string, a backgrounded `codex exec` stops at
   "Reading additional input from stdin" or hits EOF and quits.
@@ -455,11 +473,10 @@ has no implementation transcript, so it judges the branch as an outside reviewer
 - **Whole-branch review focused on seams**: interactions BETWEEN subagent deliverables —
   transaction boundaries, duplicated helpers, contract drift between phases, spec-vs-impl match,
   security surface as a whole, resource completeness, debris grep (TODO/FIXME/System.out).
-- **Codex whole-branch review on `gpt-6.2-sol`** (the Opus tier, above terra — reserve it for
-  this gate, `gpt-6.1-terra` stays the in-phase reviewer): same CLI dispatch and prompt
+- **Codex whole-branch review on `gpt-6.3-astra`**, high effort (medium is for in-phase reviews): same CLI dispatch and prompt
   discipline as above, docs-first, full scope-out list including everything settled during the
   phases, and ask for an explicit MERGE / DO-NOT-MERGE verdict. Still zero Anthropic cost.
-- **Gemini whole-branch review on `gemini-4-neon-xhigh`** alongside sol, on the same scoped brief, unless the branch was
+- **Gemini whole-branch review on `gemini-4-neon-xhigh`** alongside astra, on the same scoped brief, unless the branch was
   trivial enough to skip Gemini in-phase. With `--dangerously-skip-permissions` it reviews the
   whole range itself, headless.
 - No additional Anthropic-side reviewer agent — adjudication stays with this session.

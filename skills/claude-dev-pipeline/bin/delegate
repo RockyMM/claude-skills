@@ -14,7 +14,7 @@
 set -euo pipefail
 
 CONFIG="$HOME/.config/claude-dev-pipeline/delegate.conf"
-CODEX_MODELS=(gpt-6.2-sol gpt-6.1-terra gpt-6.2-astra gpt-6.3-astra)
+CODEX_MODELS=(gpt-6.3-astra gpt-6.1-terra)
 AGY_MODELS=(gemini-4-neon-high gemini-4-neon-xhigh gemini-4-carbon-high gemini-helium-high)
 CLAUDE_MODELS=(claude-fable-5-2)
 ALLOWED_ROOTS=()
